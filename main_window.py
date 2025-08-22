@@ -4,6 +4,7 @@ import os
 import csv
 import json
 import time
+from datetime import datetime, timezone
 from typing import List
 
 from PyQt5.QtWidgets import (
@@ -14,11 +15,11 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtCore import QTimer, Qt, QDateTime, QSettings
 from PyQt5.QtGui import QIcon, QKeySequence
 
-# Import from our new, separated modules
 from config import *
 from utils import *
 from dialogs import *
 from widgets import TimerBox, ResizeWatcher
+from rabbitmq_client import RabbitMQClient
 
 
 class MainWindow(QWidget):
@@ -31,12 +32,12 @@ class MainWindow(QWidget):
         self.boxes: List[TimerBox] = []
         self._alert_toggle = False
 
+        # --- UI Element Creation (No changes here) ---
         self.header_label = QLabel("H.A ATOLL HOSPITAL");
         self.header_label.setObjectName("header");
         self.header_label.setAlignment(Qt.AlignCenter)
         self.legend_layout = QHBoxLayout();
         self.legend_layout.setAlignment(Qt.AlignCenter)
-
         self.name_input = QLineEdit();
         self.name_input.setPlaceholderText("Enter Sample Name…")
         self.add_btn = QPushButton("Add");
@@ -57,14 +58,11 @@ class MainWindow(QWidget):
         self.fullscreen_btn.setStatusTip("Toggle full screen mode (F11)")
         self.on_top_check = QCheckBox("Always on Top");
         self.on_top_check.setStatusTip("Keep the window on top of others")
-
         self.theme_combo = QComboBox();
         self.theme_combo.addItems(THEME_COLORS.keys());
         self.theme_combo.setStatusTip("Select a light color theme")
-
         saved_theme = self.settings.value("theme_name", "Default")
         self.theme_combo.setCurrentText(saved_theme if saved_theme in THEME_COLORS else "Default")
-
         top_row = QHBoxLayout();
         top_row.setSpacing(10);
         top_row.addWidget(self.name_input, stretch=2);
@@ -74,7 +72,6 @@ class MainWindow(QWidget):
         top_row.addWidget(self.export_btn);
         top_row.addWidget(self.settings_btn);
         top_row.addWidget(self.help_btn)
-
         self.search_input = QLineEdit();
         self.search_input.setPlaceholderText("Search…");
         self.search_input.setStatusTip("Filter timers by name (Ctrl+F)")
@@ -97,7 +94,6 @@ class MainWindow(QWidget):
         self.pause_all_btn.setStatusTip("Pause all visible running timers")
         self.reset_all_btn = QPushButton("Reset All");
         self.reset_all_btn.setStatusTip("Reset all visible timers")
-
         ctrl_row = QHBoxLayout();
         ctrl_row.setSpacing(10);
         ctrl_row.addWidget(self.search_input, stretch=1);
@@ -112,13 +108,11 @@ class MainWindow(QWidget):
         ctrl_row.addWidget(self.on_top_check);
         ctrl_row.addStretch(1);
         ctrl_row.addWidget(self.summary_label)
-
         global_actions_row = QHBoxLayout();
         global_actions_row.addStretch();
         global_actions_row.addWidget(self.pause_all_btn);
         global_actions_row.addWidget(self.reset_all_btn);
         global_actions_row.addStretch()
-
         self.scroll = QScrollArea();
         self.scroll.setWidgetResizable(True)
         self.grid_host = QWidget();
@@ -128,9 +122,7 @@ class MainWindow(QWidget):
         self.grid.setVerticalSpacing(GRID_H_SPACING);
         self.grid.setAlignment(Qt.AlignTop | Qt.AlignHCenter);
         self.scroll.setWidget(self.grid_host)
-
         self.status_bar = QStatusBar()
-
         root = QVBoxLayout(self);
         root.setContentsMargins(14, 14, 14, 14);
         root.addWidget(self.header_label);
@@ -143,6 +135,7 @@ class MainWindow(QWidget):
 
         self._setup_tray_menu()
 
+        # --- UI Signal Connections (No changes here) ---
         self.add_btn.clicked.connect(self.add_sample);
         self.bulk_add_btn.clicked.connect(self.bulk_add_samples);
         self.export_btn.clicked.connect(self.export_csv);
@@ -171,6 +164,15 @@ class MainWindow(QWidget):
         self.save_debounce_timer.setSingleShot(True);
         self.save_debounce_timer.timeout.connect(self.save_samples);
 
+        self.mq_client = RabbitMQClient()
+        if self.mq_client.is_configured:
+            self.mq_client.connection_status_changed.connect(self.on_mq_connection_status_changed)
+            self.mq_client.message_received.connect(self.on_mq_message_received)
+            self.mq_client.connection_failed_permanently.connect(self.on_mq_connection_failed)
+            self.mq_client.start()
+        else:
+            self.status_bar.showMessage("RabbitMQ config error: Check CD4_MESSAGE_BUS environment variable.", 0)
+
         self._setup_shortcuts()
         self.apply_theme(self.theme_combo.currentText())
         self.load_samples()
@@ -179,8 +181,95 @@ class MainWindow(QWidget):
         self.on_top_check.setChecked(is_on_top)
         self.toggle_on_top(is_on_top)
 
+    def on_mq_connection_status_changed(self, status: str):
+        self.status_bar.showMessage(f"Message Bus: {status}", 0)
+
+    def on_mq_connection_failed(self):
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Critical)
+        msg.setText("Failed to connect to the message bus after multiple attempts.")
+        msg.setInformativeText(
+            "Please check the network connection and the application configuration. Would you like to try reconnecting now?")
+        msg.setWindowTitle("Message Bus Connection Failed")
+        reconnect_button = msg.addButton("Reconnect", QMessageBox.AcceptRole)
+        msg.addButton(QMessageBox.Cancel)
+        msg.exec_()
+        if msg.clickedButton() == reconnect_button:
+            self.mq_client.start()
+
+    def on_mq_message_received(self, message: dict):
+        event_type = message.get("EventType")
+        sample_id = message.get("SampleId")
+        if not sample_id:
+            return
+
+        if event_type == "SampleAcceptedEvent":
+            if any(box.sample_name == sample_id for box in self.boxes):
+                print(f"Timer for {sample_id} already exists. Ignoring SampleAcceptedEvent.")
+                return
+
+            event_time_str = message.get("EventDateTime")
+            try:
+                if ":" == event_time_str[-3:-2]:
+                    event_time_str = event_time_str[:-3] + event_time_str[-2:]
+
+                event_dt_aware = datetime.fromisoformat(event_time_str)
+                event_dt_utc = event_dt_aware.astimezone(timezone.utc)
+                now_utc = datetime.now(timezone.utc)
+
+                elapsed_seconds = int((now_utc - event_dt_utc).total_seconds())
+                if elapsed_seconds < 0:
+                    elapsed_seconds = 0
+
+                self._create_box(name=sample_id, start_elapsed_sec=elapsed_seconds)
+                self.relayout_grid()
+                self.trigger_save()
+                print(f"Created timer for {sample_id} with {elapsed_seconds}s elapsed.")
+
+            except (ValueError, TypeError) as e:
+                print(f"Could not parse EventDateTime '{event_time_str}': {e}")
+
+        elif event_type == "SampleValidatedEvent":
+            box_to_stop = next((box for box in self.boxes if box.sample_name == sample_id), None)
+            if box_to_stop and not box_to_stop.is_done:
+                box_to_stop.mark_done()
+                self.trigger_save()
+                print(f"Stopped timer for {sample_id} based on SampleValidatedEvent.")
+
+    # --- THIS METHOD WAS MODIFIED, NOT REMOVED ---
+    def _create_box(self, name: str, start_elapsed_sec: int = 0) -> 'TimerBox':
+        """Creates a new TimerBox widget, now with an optional starting time."""
+        box = TimerBox(name=name, thresholds_provider=self._get_thresholds_provider,
+                       sound_on=self.sound_on, sound_choice=self.sound_choice,
+                       remove_callback=self.remove_box_confirm,
+                       ui_template=self.ui_template, palette=self.palette,
+                       start_elapsed_sec=start_elapsed_sec)
+        box.alertRaised.connect(self._handle_alert);
+        box.stateChanged.connect(self._after_box_change);
+        self.boxes.append(box)
+        return box
+
+    # --- THIS METHOD HAS BEEN CORRECTED AND RESTORED ---
+    def closeEvent(self, event):
+        """On close, save settings, save samples, and stop the message client."""
+        # Stop the background thread first
+        if self.mq_client.is_configured:
+            self.mq_client.stop()
+
+        # Save window geometry and timer data
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.save_samples()
+
+        # Handle minimize-to-tray logic
+        if self.minimize_to_tray and self.tray.isVisible():
+            self.hide()
+            event.ignore()
+        else:
+            event.accept()
+
+    # --- NO CHANGES TO THE METHODS BELOW THIS LINE ---
+
     def _get_thresholds_provider(self, is_urgent=False):
-        """Returns the correct runtime thresholds based on the timer's state."""
         if is_urgent:
             return build_runtime_thresholds(self.urgent_thresholds, self.palette)
         else:
@@ -250,12 +339,10 @@ class MainWindow(QWidget):
         for i, t in enumerate(self.thresholds):
             self.settings.setValue(f"threshold_{i}_minutes", t["minutes"]);
             self.settings.setValue(f"threshold_{i}_colorIndex", t["colorIndex"])
-
         self.settings.setValue("urgent_threshold_count", len(self.urgent_thresholds))
         for i, t in enumerate(self.urgent_thresholds):
             self.settings.setValue(f"urgent_threshold_{i}_minutes", t["minutes"]);
             self.settings.setValue(f"urgent_threshold_{i}_colorIndex", t["colorIndex"])
-
         for key, value in self.ui_template.items():
             if key in UI_DEFAULTS:
                 self.settings.setValue(key, value)
@@ -268,16 +355,18 @@ class MainWindow(QWidget):
     def apply_theme(self, theme_name):
         touch_mode = self.ui_template.get("touch_mode", False)
         if self.dark_mode:
-            self.setStyleSheet(get_dark_stylesheet(touch_mode)); self.theme_combo.setEnabled(False)
+            self.setStyleSheet(get_dark_stylesheet(touch_mode));
+            self.theme_combo.setEnabled(False)
         else:
-            self.theme_combo.setEnabled(True); bg_color = THEME_COLORS.get(theme_name, "#f5f7fb"); self.setStyleSheet(
+            self.theme_combo.setEnabled(True);
+            bg_color = THEME_COLORS.get(theme_name, "#f5f7fb");
+            self.setStyleSheet(
                 get_light_stylesheet(bg_color, touch_mode))
         self.settings.setValue("theme_name", theme_name)
         self._refresh_legend()
 
     def _refresh_legend(self):
         while self.legend_layout.count(): self.legend_layout.takeAt(0).widget().deleteLater()
-        # The legend now only shows the normal thresholds for simplicity
         thresholds_to_show = self.thresholds
         last = 0
         for t in thresholds_to_show:
@@ -313,16 +402,6 @@ class MainWindow(QWidget):
         self.setWindowFlag(Qt.WindowStaysOnTopHint, checked)
         self.show()
         self.settings.setValue("always_on_top", checked)
-
-    def _create_box(self, name: str) -> 'TimerBox':
-        box = TimerBox(name=name, thresholds_provider=self._get_thresholds_provider,
-                       sound_on=self.sound_on, sound_choice=self.sound_choice,
-                       remove_callback=self.remove_box_confirm,
-                       ui_template=self.ui_template, palette=self.palette)
-        box.alertRaised.connect(self._handle_alert);
-        box.stateChanged.connect(self._after_box_change);
-        self.boxes.append(box)
-        return box
 
     def add_sample(self):
         name = self.name_input.text().strip()
@@ -385,20 +464,17 @@ class MainWindow(QWidget):
         search_text = self.search_input.text().lower();
         hide_done = self.hide_done_btn.isChecked();
         hide_paused = self.hide_paused_btn.isChecked()
-
         visible_boxes = []
         for box in self.boxes:
             search_match = (
                     not search_text or search_text in box.sample_name.lower() or search_text in box.notes.lower())
             is_hidden = (hide_done and box.is_done) or (hide_paused and box.is_paused)
-
             if search_match and not is_hidden:
                 box.set_highlight_text(search_text)
                 visible_boxes.append(box)
                 box.show()
             else:
                 box.hide()
-
         sort_key = self.sort_combo.currentText()
         if sort_key == "Oldest first":
             visible_boxes.sort(key=lambda b: b.creation_epoch)
@@ -412,17 +488,14 @@ class MainWindow(QWidget):
             visible_boxes.sort(key=lambda b: b.elapsed_sec)
         else:
             visible_boxes.sort(key=lambda b: b.creation_epoch, reverse=True)
-
         while self.grid.count():
             child = self.grid.takeAt(0)
             if child.widget():
                 child.widget().setParent(None)
-
         vp_width = self.scroll.viewport().width();
         cols = max(1, vp_width // (self.ui_template.get("card_target_width", 340) + GRID_H_SPACING))
         for i, box in enumerate(visible_boxes):
             self.grid.addWidget(box, i // cols, i % cols)
-
         self._update_summary()
 
     def update_all_timers(self):
@@ -431,14 +504,12 @@ class MainWindow(QWidget):
             box.update_tick()
             if not box.is_done and not box.is_paused:
                 is_any_running = True
-
         if is_any_running:
             self.pause_all_btn.setText("Pause All")
             self.tray_pause_action.setText("Pause All")
         else:
             self.pause_all_btn.setText("Resume All")
             self.tray_pause_action.setText("Resume All")
-
         self._update_summary()
 
     def get_visible_boxes(self) -> List['TimerBox']:
@@ -475,31 +546,24 @@ class MainWindow(QWidget):
                              dark_mode=self.dark_mode,
                              minimize_to_tray=self.minimize_to_tray,
                              ui_template=self.ui_template)
-        dlg.exec_()
-
-    def update_settings_from_dialog(self):
-        dlg = self.findChild(SettingsDialog)
-        if not dlg: return
-
-        self.thresholds = dlg.thresholds
-        self.urgent_thresholds = dlg.urgent_thresholds
-        self.sound_on = dlg.sound_on
-        self.sound_choice = dlg.sound_choice
-        self.minimize_to_tray = dlg.minimize_to_tray
-        self.ui_template = dlg.ui_template
-        self.palette = COLOR_PALETTES.get(self.ui_template.get("color_palette", "Default"), DEFAULT_PALETTE)
-
-        for box in self.boxes:
-            box.global_sound_on = self.sound_on;
-            box.global_sound_choice = self.sound_choice;
-            box.palette = self.palette
-            box.apply_template(self.ui_template);
-            box.update_display()
-
-        self._save_all_settings();
-        self.relayout_grid();
-        self._refresh_legend()
-        self.apply_theme(self.theme_combo.currentText())
+        if dlg.exec_():
+            self.thresholds = dlg.thresholds
+            self.urgent_thresholds = dlg.urgent_thresholds
+            self.sound_on = dlg.sound_on
+            self.sound_choice = dlg.sound_choice
+            self.minimize_to_tray = dlg.minimize_to_tray
+            self.ui_template = dlg.ui_template
+            self.palette = COLOR_PALETTES.get(self.ui_template.get("color_palette", "Default"), DEFAULT_PALETTE)
+            for box in self.boxes:
+                box.global_sound_on = self.sound_on
+                box.global_sound_choice = self.sound_choice
+                box.palette = self.palette
+                box.apply_template(self.ui_template)
+                box.update_display()
+            self._save_all_settings()
+            self.relayout_grid()
+            self._refresh_legend()
+            self.apply_theme(self.theme_combo.currentText())
 
     def export_csv(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save CSV", "", "CSV files (*.csv)")
@@ -535,14 +599,6 @@ class MainWindow(QWidget):
 
     def tray_activated(self, reason):
         if reason == QSystemTrayIcon.Trigger: self.showNormal(); self.activateWindow()
-
-    def closeEvent(self, event):
-        self.settings.setValue("geometry", self.saveGeometry())
-        self.save_samples()
-        if self.minimize_to_tray and self.tray.isVisible():
-            self.hide(); event.ignore()
-        else:
-            event.accept()
 
     def _handle_alert(self, name):
         self.tray.showMessage("Sample Alert", f"Timer '{name}' is due!", QSystemTrayIcon.Warning, 3000)
