@@ -175,10 +175,15 @@ class GeneralSettingsDialog(QDialog):
         self.tray_checkbox = QCheckBox("Minimize to tray on close");
         self.tray_checkbox.setChecked(minimize_to_tray)
 
-        self.urgent_spin = QSpinBox()
-        self.urgent_spin.setRange(1, 1440)
-        self.urgent_spin.setValue(ui_template.get("urgent_alarm_minutes", 60))
-        self.urgent_spin.setSuffix(" min")
+        self.normal_alarm_spin = QSpinBox()
+        self.normal_alarm_spin.setRange(1, 1440)
+        self.normal_alarm_spin.setValue(ui_template.get("normal_alarm_minutes", 150))
+        self.normal_alarm_spin.setSuffix(" min")
+
+        self.urgent_alarm_spin = QSpinBox()
+        self.urgent_alarm_spin.setRange(1, 1440)
+        self.urgent_alarm_spin.setValue(ui_template.get("urgent_alarm_minutes", 60))
+        self.urgent_alarm_spin.setSuffix(" min")
 
         self.save_btn = QPushButton("Save")
         self.save_btn.clicked.connect(self.accept)
@@ -196,11 +201,10 @@ class GeneralSettingsDialog(QDialog):
         alerts_grid.addWidget(self.snooze_spin, 0, 1)
         alerts_grid.addWidget(QLabel("Alarm sound duration:"), 1, 0)
         alerts_grid.addWidget(self.alarm_duration_spin, 1, 1)
-
-        behavior_grid = QGridLayout()
-        behavior_grid.addWidget(self.tray_checkbox, 0, 0, 1, 2)
-        behavior_grid.addWidget(QLabel("Urgent timer threshold:"), 1, 0)
-        behavior_grid.addWidget(self.urgent_spin, 1, 1)
+        alerts_grid.addWidget(QLabel("Normal Timer Alarm At:"), 2, 0)
+        alerts_grid.addWidget(self.normal_alarm_spin, 2, 1)
+        alerts_grid.addWidget(QLabel("Urgent Timer Alarm At:"), 3, 0)
+        alerts_grid.addWidget(self.urgent_alarm_spin, 3, 1)
 
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("<h3>Sound & Alerts</h3>"))
@@ -208,7 +212,7 @@ class GeneralSettingsDialog(QDialog):
         layout.addLayout(alerts_grid)
         layout.addSpacing(20)
         layout.addWidget(QLabel("<h3>Application Behavior</h3>"))
-        layout.addLayout(behavior_grid)
+        layout.addWidget(self.tray_checkbox)
         layout.addStretch()
         layout.addWidget(self.save_btn, 0, Qt.AlignRight)
 
@@ -247,7 +251,8 @@ class GeneralSettingsDialog(QDialog):
             "minimize_to_tray": self.tray_checkbox.isChecked(),
             "snooze_minutes": self.snooze_spin.value(),
             "alarm_duration_ms": self.alarm_duration_spin.value() * 1000,
-            "urgent_alarm_minutes": self.urgent_spin.value()
+            "normal_alarm_minutes": self.normal_alarm_spin.value(),
+            "urgent_alarm_minutes": self.urgent_alarm_spin.value()
         }
 
 
@@ -327,6 +332,8 @@ class ColorSettingsDialog(QDialog):
             self._add_row_to_table(t["minutes"], t["colorIndex"])
 
     def _on_mode_switched(self):
+        # The call to _save_current_table is now redundant here because
+        # changes are saved as they happen, but it's harmless to leave.
         self._save_current_table()
         self.editing_mode = "urgent" if self.urgent_radio.isChecked() else "normal"
         self._populate_table()
@@ -347,15 +354,21 @@ class ColorSettingsDialog(QDialog):
         combo.setCurrentIndex(color_index);
         self.table.setCellWidget(r, 1, combo)
 
+        # Connect signals to save changes immediately
+        spin.valueChanged.connect(self._save_current_table)
+        combo.currentIndexChanged.connect(self._save_current_table)
+
     def _on_add_row(self):
         self._add_row_to_table(0, 0)
 
     def _on_del_row(self):
         rows = sorted({i.row() for i in self.table.selectedIndexes()}, reverse=True)
-        for r in rows: self.table.removeRow(r)
-        thresholds_to_check = self.normal_thresholds if self.editing_mode == "normal" else self.urgent_thresholds
-        if self.table.rowCount() == 0 and not thresholds_to_check:
-             self._add_row_to_table(0, 0)
+        for r in rows:
+            self.table.removeRow(r)
+
+        # If all rows have been removed, add a new default one back.
+        if self.table.rowCount() == 0:
+            self._add_row_to_table(0, 0)
 
     def _collect_thresholds_from_table(self):
         out = []
@@ -508,7 +521,8 @@ class AppearanceSettingsDialog(QDialog):
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent, thresholds, urgent_thresholds, sound_on, sound_choice, dark_mode, minimize_to_tray, ui_template):
+    def __init__(self, parent, thresholds, urgent_thresholds, sound_on, sound_choice, dark_mode, minimize_to_tray,
+                 ui_template):
         super().__init__(parent)
         self.setWindowTitle("Settings Hub")
         self.parent = parent
@@ -550,8 +564,8 @@ class SettingsDialog(QDialog):
             self.minimize_to_tray = vals["minimize_to_tray"]
             self.ui_template["snooze_minutes"] = vals["snooze_minutes"]
             self.ui_template["alarm_duration_ms"] = vals["alarm_duration_ms"]
+            self.ui_template["normal_alarm_minutes"] = vals["normal_alarm_minutes"]
             self.ui_template["urgent_alarm_minutes"] = vals["urgent_alarm_minutes"]
-            # self.parent.update_settings_from_dialog()  <-- This line is now removed
 
     def open_color_settings(self):
         dlg = ColorSettingsDialog(self, self.thresholds, self.urgent_thresholds, self.ui_template)
@@ -560,11 +574,9 @@ class SettingsDialog(QDialog):
             self.thresholds = vals["thresholds"]
             self.urgent_thresholds = vals["urgent_thresholds"]
             self.ui_template["color_palette"] = vals["color_palette"]
-            # self.parent.update_settings_from_dialog()  <-- This line is now removed
 
     def open_appearance_settings(self):
         dlg = AppearanceSettingsDialog(self, self.ui_template)
         if dlg.exec_() == QDialog.Accepted:
             vals = dlg.get_values()
             self.ui_template.update(vals)
-            # self.parent.update_settings_from_dialog()  <-- This line is now removed

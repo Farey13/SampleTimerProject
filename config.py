@@ -35,18 +35,14 @@ DEFAULT_THRESHOLDS = [
     {"minutes": 120, "colorIndex": 3},
     {"minutes": 150, "colorIndex": 4},
 ]
-# --- NEW: Default thresholds for timers marked as "Urgent" ---
+
 DEFAULT_URGENT_THRESHOLDS = [
     {"minutes": 15, "colorIndex": 1}, # Light Yellow
     {"minutes": 30, "colorIndex": 2}, # Yellow
     {"minutes": 45, "colorIndex": 3}, # Orange
     {"minutes": 60, "colorIndex": 4}, # Red
 ]
-# ----------------------------------------------------------------
 
-
-# Sound file paths are kept relative here to avoid circular dependencies
-# The full path will be constructed in utils.py
 SOUND_FILES = {
     "Default": "sounds/default.wav",
     "Beep": "sounds/beep.wav",
@@ -64,8 +60,9 @@ UI_DEFAULTS = {
     "sample_name_font_pt": 18,
     "card_height": 280,
     "card_spacing": 10,
-    "alarm_duration_ms": 5000,      # NEW: Alarm plays for 5 seconds
-    "urgent_alarm_minutes": 60,   # NEW: Urgent timers are due in 60 minutes
+    "alarm_duration_ms": 5000,
+    "normal_alarm_minutes": 150,
+    "urgent_alarm_minutes": 60,
 }
 
 DENSITY_TO_PADDING = {"Comfortable": 16, "Cozy": 12, "Compact": 8}

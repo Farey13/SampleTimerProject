@@ -1,4 +1,9 @@
 # -*- mode: python ; coding: utf-8 -*-
+
+# This is a PyInstaller spec file.
+# To build the application, open a terminal in your project's root directory and run:
+# pyinstaller SampleTimer.spec --clean
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 block_cipher = None
@@ -11,7 +16,10 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=datas + [('sounds', 'sounds'), ('assets', 'assets')], # Combine PyQt5 data with your assets
+    datas=datas + [
+        ('sounds', 'sounds'),
+        ('assets', 'assets')
+    ], # Combine PyQt5 data with your assets
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -33,7 +41,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=False, # <-- UPDATED: Changed from True to False
+    upx=False, # Disabling UPX can improve stability and avoid antivirus flags
     console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
@@ -48,7 +56,7 @@ coll = COLLECT(
     a.zipfiles,
     a.datas,
     strip=False,
-    upx=False, # <-- UPDATED: Changed from True to False
+    upx=False, # Also disable UPX here for consistency
     upx_exclude=[],
     name='SampleTimerApp',
 )

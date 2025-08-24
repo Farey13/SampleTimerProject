@@ -1,0 +1,8 @@
+{
+    "RabbitMqConnectionString": "amqp://xxx:yyyy@aaa.aaa.aaa.aaa:5672",
+    "RabbitMqListener": {
+        "ExchangeName": "cd4.fanout",
+        "ExchangeType": "fanout",
+        "Durable": true
+    }
+}

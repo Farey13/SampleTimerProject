@@ -1,7 +1,7 @@
 ; SEE THE DOCUMENTATION FOR DETAILS ON CREATING INNO SETUP SCRIPTS!
 
 #define MyAppName "Sample Timer"
-#define MyAppVersion "11.0"
+#define MyAppVersion "21.0"
 #define MyAppPublisher "H.A ATOLL HOSPITAL"
 #define MyAppURL "https://www.yourwebsite.com"
 #define MyAppExeName "SampleTimer.exe"
